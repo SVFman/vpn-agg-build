@@ -673,6 +673,51 @@ class TestRunGroup(unittest.TestCase):
                 agg.run_group(["https://x/1"], "G", "grp", dedup=True)
         self.assertEqual(self.read("grp.txt"), old)
 
+    # ---- правка 9.2-1: dup_inside по локальному множеству ключей источника ----
+
+    def test_dup_inside_independent_of_source_order(self):
+        """Два идентичных источника — dup_inside одинаков (было 1 и 0)."""
+        line_x = vless("security=tls&sni=a.com")
+        line_y = vless("security=tls&sni=b.com")
+        src = line_x + "\n" + line_x + "\n" + line_y
+        with mock.patch.object(agg, "fetch_source", side_effect=[src, src]):
+            stats = agg.run_group(["https://a/1", "https://b/2"], "G", "grp", dedup=True)
+        self.assertEqual(stats["intra"], [1, 1])
+        self.assertEqual(stats["cross"], [0, 2])
+        self.assertEqual(stats["contribution"], [2, 0])
+        self.assertEqual(stats["kept"], 2)
+
+    def test_late_source_local_repeats_counted_intra(self):
+        """Повтор общих ключей у позднего источника — intra, не cross."""
+        x = vless("security=tls&sni=a.com")
+        y = vless("security=tls&sni=b.com")
+        with mock.patch.object(agg, "fetch_source",
+                               side_effect=[x + "\n" + y, x + "\n" + x + "\n" + x]):
+            stats = agg.run_group(["https://a/1", "https://b/2"], "G", "grp", dedup=True)
+        self.assertEqual(stats["intra"], [0, 2])    # два повтора X внутри B
+        self.assertEqual(stats["cross"], [0, 1])    # только первое появление X
+        self.assertEqual(stats["contribution"], [2, 0])
+        self.assertEqual(stats["kept"], 2)
+
+    def test_dedup_identity_and_output_unchanged(self):
+        """Тождество строк = вклад + intra + cross; вывод не зависит от правки."""
+        x = vless("security=tls&sni=a.com")
+        y = vless("security=tls&sni=b.com")
+        z = vless("security=tls&sni=c.com")
+        with mock.patch.object(agg, "fetch_source",
+                               side_effect=[x + "\n" + x + "\n" + y,
+                                            y + "\n" + z + "\n" + z]):
+            stats = agg.run_group(["https://a/1", "https://b/2"], "G", "grp", dedup=True)
+        raws = [3, 3]
+        for i in (0, 1):
+            self.assertEqual(
+                raws[i],
+                stats["contribution"][i] + stats["intra"][i] + stats["cross"][i])
+        self.assertEqual(sum(stats["intra"]) + sum(stats["cross"]),
+                         sum(raws) - stats["kept"])
+        self.assertEqual(sorted(self.read("grp.txt").splitlines()),
+                         sorted([x, y, z]))
+
 
 class TestSummary(unittest.TestCase):
     """№9: markdown-сводка по источникам в $GITHUB_STEP_SUMMARY."""
@@ -1032,7 +1077,7 @@ class TestSourceJournal(unittest.TestCase):
         self.assertEqual(days, {("igareck", "OLD"): 9, ("igareck", "FRESH"): 1})
         section = agg.format_stale_section(days, threshold=7)
         self.assertIn("OLD", section)
-        self.assertIn("| igareck | OLD | 9 |", section)
+        self.assertIn("| igareck | OLD | 9.0 |", section)   # 9.2-5: дробные сутки
         self.assertNotIn("| igareck | FRESH |", section)
 
     def test_stale_ignores_empty_hashes_of_err_rows(self):
@@ -1555,7 +1600,8 @@ class TestSourceTs(unittest.TestCase):
 
 
 class TestWeeklyReport(unittest.TestCase):
-    """Девятая ревизия (I9): scripts/weekly_report.py — окно, метрики, вилка."""
+    """Девятая ревизия (I9): scripts/weekly_report.py — окно, метрики, вилка.
+    Правки 9.2-2/9.2-3: примечание о смене состава, UTC, двойники по парам."""
 
     NOW = "2026-11-30T06:00:00Z"
 
@@ -1709,7 +1755,7 @@ class TestWeeklyReport(unittest.TestCase):
         self.assertTrue(any("нижняя граница вилки" in n for n in rep["notes"]))
 
     def test_twins_merged_by_pair(self):
-        """Одинаковый хеш у пары в двух срезах — одна запись, счётчик 2."""
+        """9.2-3: одинаковый хеш у пары в двух срезах — одна запись, счётчики."""
         self.write_journal([
             self._jr("2026-11-26T12:47:47Z", "igareck", "A", 50, "hbothaa11", 0, "ok", uniq=0),
             self._jr("2026-11-26T12:47:47Z", "igareck", "B", 50, "hbothaa11", 0, "ok", uniq=0),
@@ -1719,8 +1765,10 @@ class TestWeeklyReport(unittest.TestCase):
         rep = self.build()
         self.assertEqual(len(rep["twins"]), 1)
         t = rep["twins"][0]
-        self.assertEqual((t["sources"], t["snapshots"], t["last_utc"]),
-                         (["A", "B"], 2, "2026-11-27T12:47:47Z"))
+        self.assertEqual((t["pair"], t["common"], t["same"], t["same_size"]),
+                         (["A", "B"], 2, 2, 2))
+        self.assertEqual((t["last_hash"], t["last_same_utc"]),
+                         ("hbothaa11", "2026-11-27T12:47:47Z"))
 
     def test_missing_journal_gives_report_with_notes(self):
         """Файла нет: отчёт строится, примечание, data_days 0, md не пустой."""
@@ -1742,15 +1790,22 @@ class TestWeeklyReport(unittest.TestCase):
         self.assertEqual(len(rep["sources"]), 1)
         self.assertTrue(any("повреждённых" in n for n in rep["notes"]))
 
-    def test_sources_changed_within_window_adds_note(self):
+    def test_sources_changed_note_requires_rows_before_change(self):
+        """9.2-2: примечание о смене состава — только если журнал старее неё."""
         self.write_journal([
             self._jr("2026-11-26T12:47:47Z", "igareck", "A", 110, "cccc3333", 70, "ok"),
         ])
+        # смена позже записей: журнал знал прежний состав — примечание нужно
         rep = self.build(sources_changed="2026-11-28T10:00:00+00:00")
         self.assertEqual(rep["sources_changed_utc"], "2026-11-28T10:00:00+00:00")
         self.assertTrue(any("состав источников менялся" in n for n in rep["notes"]))
+        # смена до окна — примечания нет (как и раньше)
         rep2 = self.build(sources_changed="2026-11-10T10:00:00+00:00")
         self.assertFalse(any("состав источников менялся" in n for n in rep2["notes"]))
+        # 9.2-2: смена в окне, но ДО первой записи журнала — примечания нет:
+        # сравнимость внутри журнала не нарушена (первый запуск после смены)
+        rep3 = self.build(sources_changed="2026-11-25T04:52:37Z")
+        self.assertFalse(any("состав источников менялся" in n for n in rep3["notes"]))
 
     def test_main_writes_outputs_summary_and_archive(self):
         """main(): weekly.md/json + архив недели + дописывание в $GITHUB_STEP_SUMMARY."""
@@ -1802,6 +1857,62 @@ class TestWeeklyReport(unittest.TestCase):
         self.assertEqual(code, 0)
         with open(out_md, encoding="utf-8") as f:
             self.assertIn("Недельный отчёт", f.read())
+
+    # ---- правки 9.2-2/9.2-3 в weekly_report.py ----
+
+    def test_sources_changed_note_hidden_when_journal_younger(self):
+        """Смена раньше первой записи журнала — примечания нет."""
+        self.write_journal([
+            self._jr("2026-11-26T12:47:47Z", "igareck", "A", 110, "cccc3333", 70, "ok"),
+        ])
+        rep = self.build(sources_changed="2026-11-25T04:52:37Z")
+        self.assertFalse(any("состав источников менялся" in n for n in rep["notes"]))
+        # появилась запись старее даты смены — примечание возвращается
+        self.write_journal([
+            self._jr("2026-11-25T00:00:00Z", "igareck", "A", 110, "aaaa1111", 70, "ok"),
+            self._jr("2026-11-26T12:47:47Z", "igareck", "A", 110, "cccc3333", 70, "ok"),
+        ])
+        rep2 = self.build(sources_changed="2026-11-26T00:00:00Z")
+        self.assertTrue(any("состав источников менялся" in n for n in rep2["notes"]))
+
+    def test_sources_last_change_utc_converts_to_utc(self):
+        """Зона автора (+03:00) приводится к UTC; мусор и ошибка — None."""
+        done = wr.subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="2026-11-25T07:52:37+03:00")
+        with mock.patch.object(wr.subprocess, "run", return_value=done):
+            self.assertEqual(wr.sources_last_change_utc(), "2026-11-25T04:52:37Z")
+        bad = wr.subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="не-дата")
+        with mock.patch.object(wr.subprocess, "run", return_value=bad):
+            self.assertIsNone(wr.sources_last_change_utc())
+        failed = wr.subprocess.CompletedProcess(
+            args=[], returncode=128, stdout="")
+        with mock.patch.object(wr.subprocess, "run", return_value=failed):
+            self.assertIsNone(wr.sources_last_change_utc())
+
+    def test_twins_by_pairs_with_window_counters(self):
+        """Двойники по парам: common/same/same_size, посл. хеш, MD-таблица."""
+        self.assertEqual(wr.SCHEMA, "vpn-agg-weekly/2")
+        self.write_journal([
+            self._jr("2026-11-25T12:00:00Z", "igareck", "A", 50, "h1", 0, "ok", uniq=0),
+            self._jr("2026-11-25T12:00:00Z", "igareck", "B", 50, "h1", 0, "ok", uniq=0),
+            self._jr("2026-11-25T12:00:00Z", "igareck", "C", 10, "hc1", 0, "ok", uniq=0),
+            self._jr("2026-11-25T12:00:00Z", "igareck", "D", 10, "hd1", 0, "ok", uniq=0),
+            self._jr("2026-11-26T12:00:00Z", "igareck", "A", 50, "h2", 0, "ok", uniq=0),
+            self._jr("2026-11-26T12:00:00Z", "igareck", "B", 50, "h2", 0, "ok", uniq=0),
+            self._jr("2026-11-27T12:00:00Z", "igareck", "A", 50, "h3", 0, "ok", uniq=0),
+            self._jr("2026-11-27T12:00:00Z", "igareck", "B", 50, "h4", 0, "ok", uniq=0),
+        ])
+        rep = self.build()
+        self.assertEqual(len(rep["twins"]), 1)      # пара C/D (same=0) не попала
+        t = rep["twins"][0]
+        self.assertEqual((t["group"], t["pair"]), ("igareck", ["A", "B"]))
+        self.assertEqual((t["common"], t["same"], t["same_size"]), (3, 2, 3))
+        self.assertEqual((t["last_hash"], t["last_same_utc"]),
+                         ("h2", "2026-11-26T12:00:00Z"))
+        md = wr.render_md(rep)
+        self.assertIn(
+            "| igareck | A + B | 2/3 | 3/3 | 3 | `h2` | 2026-11-26T12:00:00Z |", md)
 
 
 if __name__ == "__main__":
