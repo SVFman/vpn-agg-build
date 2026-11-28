@@ -1079,8 +1079,10 @@ def run_group(urls, label, prefix, dedup=True, allow_shrink=False, also_xhttp=Fa
     """Собирает группу: загрузка с разбором на месте, дедуп, сохранение.
 
     Дедуп-победитель — первый источник в порядке subscription-sources.txt
-    (детерминировано, независимо от скорости потоков). Счётчики дублей:
-    внутри одного источника и перекрытые другим, более ранним источником.
+    (детерминировано, независимо от скорости потоков). Счётчики дублей
+    (правка 9.2-1 — порядконезависимые): intra — повторы ключей внутри
+    ОДНОГО источника по его локальному множеству ключей; cross — строки,
+    чей ключ впервые встретился здесь, но уже занят более ранним источником.
     Возвращает статистику для сводки по источникам или False, если режим
     пропущен (нет источников).
     """
@@ -1098,20 +1100,22 @@ def run_group(urls, label, prefix, dedup=True, allow_shrink=False, also_xhttp=Fa
 
     kept = []                       # [(line, idx источника)]
     seen = {}                       # ключ дедупа -> idx источника-победителя
-    intra = [0] * len(sources)      # дубли внутри одного источника
-    cross = [0] * len(sources)      # дубли, перекрытые более ранним источником
+    intra = [0] * len(sources)      # повторы ключей внутри ОДНОГО источника (9.2-1)
+    cross = [0] * len(sources)      # ключ занят более ранним источником при
+                                    # ПЕРВОМ появлении здесь (9.2-1)
     raw_classes = {"reality": 0, "other": 0}  # счётчик tcp/raw (ТСПУ-классы)
 
     for idx, src in enumerate(sources):
+        local_seen = set()          # 9.2-1: ключи, уже встреченные в ЭТОМ источнике
         for line, parsed in src["records"]:
             if dedup:
                 key = _dedup_key(parsed, line)
-                first = seen.get(key)
-                if first is not None:
-                    if first == idx:
-                        intra[idx] += 1
-                    else:
-                        cross[idx] += 1
+                if key in local_seen:
+                    intra[idx] += 1    # повтор внутри источника — безотносительно
+                    continue            # того, где ключ встретился впервые
+                local_seen.add(key)
+                if key in seen:
+                    cross[idx] += 1    # первое появление ключа, занятого ранее
                     continue
                 seen[key] = idx
             kept.append((line, idx))
@@ -1543,7 +1547,10 @@ def stale_days_by_key(keys, path=None, now=None):
     целиком: возврат прежнего хеша после сбоя — не смена содержимого,
     счётчик обязан тикать дальше (правка 9.1, T-04; семантика выровнена
     с недельным отчётом — source_stats, ветка last_change). Ключей без
-    записей в журнале быть не должно, но на всякий случай — 0.
+    записей в журнале быть не должно, но на всякий случай — 0. Сутки —
+    дробные, с одним знаком (правка 9.2-5), как days_since_change в отчёте;
+    отбор в форматтер — по-прежнему целым порогом, для целого порога
+    дробность отбор не меняет (floor(d) >= N равносильно d >= N).
     """
     path = STATS_LOG if path is None else path
     now = now or _utc_now()
@@ -1564,9 +1571,12 @@ def stale_days_by_key(keys, path=None, now=None):
                 last_seen = r[4]
                 anchor = r[0]
         try:
-            result[key] = max(0, (now - _journal_parse_ts(anchor)).days)
+            # 9.2-5: дробные сутки — как в недельном отчёте; сравнение с целым
+            # порогом эквивалентно прежнему floor(.days) >= порог.
+            result[key] = max(0.0, round(
+                (now - _journal_parse_ts(anchor)).total_seconds() / 86400, 1))
         except ValueError:
-            result[key] = 0
+            result[key] = 0.0
     return result
 
 
@@ -1576,6 +1586,9 @@ def format_stale_section(days_by_key, threshold=None):
     Информационный: job от него не краснеет, чтобы стабильные источники не
     засыпали письмами. Показывается всегда, когда журнал включён и есть
     источники, — предсказуемость важнее экономии трёх строк сводки.
+    Сутки в таблице — дробные (правка 9.2-5), формат совпадает с колонкой
+    «Сут. без изм.» недельного отчёта; порог отбора остаётся целым
+    (STATS_STALE_DAYS) и при дробных значениях отбирает те же источники.
     """
     threshold = STATS_STALE_DAYS if threshold is None else threshold
     stale = sorted(
@@ -1585,10 +1598,10 @@ def format_stale_section(days_by_key, threshold=None):
     if stale:
         out += ["| Группа | Источник | Суток без изменений |", "|---|---|---:|"]
         for g, n, d in stale:
-            out.append(f"| {_cell(g)} | {_cell(n)} | {d} |")
+            out.append(f"| {_cell(g)} | {_cell(n)} | {round(d, 1)} |")
     else:
         out.append(f"Нет: хеши всех источников журнала менялись в последние {threshold} суток (или журнал моложе порога).")
-    out += ["", f"Порог — переменная STATS_STALE_DAYS (сейчас {threshold}); раздел информационный, на статус запуска не влияет."]
+    out += ["", f"Порог — переменная STATS_STALE_DAYS (сейчас {threshold}); сутки — дробные, как в недельном отчёте (9.2-5); раздел информационный, на статус запуска не влияет."]
     return "\n".join(out)
 
 

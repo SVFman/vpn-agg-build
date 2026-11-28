@@ -32,7 +32,7 @@ import json
 import os
 import subprocess
 
-SCHEMA = "vpn-agg-weekly/1"
+SCHEMA = "vpn-agg-weekly/2"   # 9.2-3: twins по парам (common/same/same_size)
 TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_JOURNAL = "stats/sources_log.csv"
 DEFAULT_OUT_MD = "stats/weekly.md"
@@ -136,6 +136,9 @@ def sources_last_change_utc(sources_file=DEFAULT_SOURCES_FILE):
 
     Вне git-репозитория или без коммитов файла — None: пометка просто не
     попадёт в отчёт. Любая ошибка git глушится: отчёт не должен падать.
+    Возврат — всегда UTC («…Z», правка 9.2-2): зона автора коммита (%aI)
+    приводится к UTC, чтобы имя поля sources_changed_utc было честным
+    (класс N-04 — до правки в JSON попадала сырая зона автора «+03:00»).
     """
     try:
         out = subprocess.run(
@@ -146,7 +149,10 @@ def sources_last_change_utc(sources_file=DEFAULT_SOURCES_FILE):
     if out.returncode != 0:
         return None
     stamp = out.stdout.strip()
-    return stamp if parse_ts(stamp) else None
+    ts = parse_ts(stamp)
+    if ts is None:
+        return None
+    return ts.astimezone(datetime.timezone.utc).strftime(TS_FMT)
 
 
 def _latest_value(rows, field):
@@ -310,26 +316,45 @@ def _concentration(rows_in_window, owners):
 
 
 def _twins(rows_in_window):
-    """Совпадения наборов серверов (одинаковый непустой хеш в одном срезе)."""
+    """Пары источников с одинаковым набором серверов за окно (правка 9.2-3).
+
+    Для каждой пары источников группы, встречающихся в общих срезах с
+    непустыми хешами: common — срезов, где оба присутствуют; same — где
+    хеши равны; same_size — где равно число строк; last_hash и
+    last_same_utc — последнее совпадение хеша. В таблицу попадают пары
+    с same >= 1: равный размер без равного состава двойником не считается
+    (списки одной длины, но разные). Группировка по парам, а не по хешам:
+    хеши живых источников меняются при каждом обновлении контента, и
+    группировка по хешу фрагментировала сигнал устойчивости пары.
+    """
     snaps = {}
     for r in rows_in_window:
         if r["hash"]:
-            snaps.setdefault((r["group"], r["utc"]), {}).setdefault(
-                r["hash"], set()).add(r["source"])
-    merged = {}
-    for (group, utc), by_hash in snaps.items():
-        for h, names in by_hash.items():
-            if len(names) < 2:
-                continue
-            key = (group, h, tuple(sorted(names)))
-            entry = merged.setdefault(key, {"snapshots": 0, "last_utc": ""})
-            entry["snapshots"] += 1
-            if utc > entry["last_utc"]:
-                entry["last_utc"] = utc
+            snaps.setdefault((r["group"], r["utc"]), {})[r["source"]] = (
+                r["hash"], r["lines"])
+    pairs = {}
+    for (group, utc), srcs in snaps.items():
+        names = sorted(srcs)
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                a, b = names[i], names[j]
+                e = pairs.setdefault(
+                    (group, a, b),
+                    {"common": 0, "same": 0, "same_size": 0,
+                     "last_same_utc": "", "last_hash": ""})
+                e["common"] += 1
+                (ha, la), (hb, lb) = srcs[a], srcs[b]
+                if ha == hb:
+                    e["same"] += 1
+                    if utc > e["last_same_utc"]:
+                        e["last_same_utc"], e["last_hash"] = utc, ha
+                if la == lb:
+                    e["same_size"] += 1
     return [
-        {"group": group, "hash": h, "sources": list(names),
-         "snapshots": entry["snapshots"], "last_utc": entry["last_utc"]}
-        for (group, h, names), entry in sorted(merged.items())
+        {"group": g, "pair": [a, b], "common": e["common"], "same": e["same"],
+         "same_size": e["same_size"], "last_hash": e["last_hash"],
+         "last_same_utc": e["last_same_utc"]}
+        for (g, a, b), e in sorted(pairs.items()) if e["same"] >= 1
     ]
 
 
@@ -412,7 +437,11 @@ def build_report(rows, now, window_days=WINDOW_DAYS, stale_days=STALE_DAYS,
         notes.append(f"данных за {data_days} сут из {window_days} — отчёт "
                      "неполный, полный будет когда журнал накроет всё окно")
     changed_ts = parse_ts(sources_changed) if sources_changed else None
-    if changed_ts is not None and changed_ts >= window_start:
+    # 9.2-2: примечание уместно, только если журнал ЗНАЛ прежний состав — есть
+    # записи старее даты смены. Смена состава ДО первой записи журнала
+    # сравнимость внутри журнала не нарушает: примечание ложно по смыслу.
+    if (changed_ts is not None and changed_ts >= window_start and rows
+            and min(parse_ts(r["utc"]) for r in rows) < changed_ts):
         notes.append(f"состав источников менялся {sources_changed} — uniq и КПД "
                      "несравнимы через эту дату (история subscription-sources.txt)")
     if any(s["uniq_zero_window"] for s in sources):
@@ -507,18 +536,22 @@ def render_md(rep):
         out.append("")
     if rep["twins"]:
         out += [
-            "## Двойники за окно (одинаковый набор серверов)",
+            "## Двойники за окно (устойчивость пар)",
             "",
-            "| Группа | Хеш | Источники | Совпадений в окне | Последнее (UTC) |",
-            "|---|---|---|---:|---|",
+            "| Группа | Пара | Хеш равен | Размер равен | Срезов общих "
+            "| Посл. хеш | Последнее (UTC) |",
+            "|---|---|---:|---:|---:|---|---|",
         ]
         for t in rep["twins"]:
             out.append(
-                f"| {_fmt(t['group'])} | `{t['hash']}` | {_fmt(', '.join(t['sources']))} "
-                f"| {t['snapshots']} | {_fmt(t['last_utc'])} |")
-        out += ["", "Совпадение в отдельных срезах ещё не вердикт: у пары с "
-                "эпизодическими совпадениями наборы расходятся в полных состояниях; "
-                "устойчивость оценивает недельное окно.", ""]
+                f"| {_fmt(t['group'])} | {t['pair'][0]} + {t['pair'][1]} "
+                f"| {t['same']}/{t['common']} | {t['same_size']}/{t['common']} "
+                f"| {t['common']} | `{t['last_hash']}` "
+                f"| {_fmt(t['last_same_utc'])} |")
+        out += ["", "Устойчивость пары — доля срезов с равным хешем за окно; "
+                "равный размер без равного состава — списки одной длины, но "
+                "разные. Решение об удалении дубля — за владельцем и только "
+                "после полного окна.", ""]
     if rep["watch"]:
         out += [
             "## Под наблюдением",
