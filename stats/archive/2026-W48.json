@@ -1,8 +1,8 @@
 {
-  "schema": "vpn-agg-weekly/1",
-  "generated_utc": "2026-11-28T09:05:44Z",
+  "schema": "vpn-agg-weekly/2",
+  "generated_utc": "2026-11-29T00:15:24Z",
   "window_days": 7,
-  "data_days": 2.8,
+  "data_days": 3.5,
   "journal": {
     "path": "stats/sources_log.csv",
     "rows_total": 124,
@@ -33,7 +33,7 @@
       "runs": 5,
       "distinct_hashes": 5,
       "last_change_utc": "2026-11-28T07:26:13Z",
-      "days_since_change": 0.1,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -56,7 +56,7 @@
       "runs": 7,
       "distinct_hashes": 7,
       "last_change_utc": "2026-11-28T07:26:13Z",
-      "days_since_change": 0.1,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -79,7 +79,7 @@
       "runs": 7,
       "distinct_hashes": 7,
       "last_change_utc": "2026-11-28T07:26:13Z",
-      "days_since_change": 0.1,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -102,7 +102,7 @@
       "runs": 9,
       "distinct_hashes": 9,
       "last_change_utc": "2026-11-28T08:20:32Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -115,7 +115,7 @@
       "overlap": 16.5,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T08:06:00Z",
-      "src_age_days": 0.0,
+      "src_age_days": 0.7,
       "status_last": "ok",
       "group": "igareck",
       "name": "BLACK_SS+All_RUS",
@@ -125,7 +125,7 @@
       "runs": 9,
       "distinct_hashes": 9,
       "last_change_utc": "2026-11-28T08:20:32Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -138,7 +138,7 @@
       "overlap": 0.0,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T08:06:00Z",
-      "src_age_days": 0.0,
+      "src_age_days": 0.7,
       "status_last": "ok",
       "group": "igareck",
       "name": "BLACK_SS_WEAK_DPI_RUS",
@@ -148,7 +148,7 @@
       "runs": 9,
       "distinct_hashes": 9,
       "last_change_utc": "2026-11-28T08:20:32Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -161,7 +161,7 @@
       "overlap": 41.1,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T08:06:00Z",
-      "src_age_days": 0.0,
+      "src_age_days": 0.7,
       "status_last": "ok",
       "group": "igareck",
       "name": "BLACK_VLESS_RUS",
@@ -171,7 +171,7 @@
       "runs": 9,
       "distinct_hashes": 9,
       "last_change_utc": "2026-11-28T08:20:32Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -184,7 +184,7 @@
       "overlap": 100.0,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T08:06:00Z",
-      "src_age_days": 0.0,
+      "src_age_days": 0.7,
       "status_last": "ok",
       "group": "igareck",
       "name": "BLACK_VLESS_RUS_mobile",
@@ -194,7 +194,7 @@
       "runs": 10,
       "distinct_hashes": 10,
       "last_change_utc": "2026-11-28T08:20:32Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -207,7 +207,7 @@
       "overlap": 100.0,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T08:07:00Z",
-      "src_age_days": 0.0,
+      "src_age_days": 0.7,
       "status_last": "ok",
       "group": "igareck",
       "name": "Vless-Reality-White-Lists-Rus-Mobile",
@@ -217,7 +217,7 @@
       "runs": 10,
       "distinct_hashes": 10,
       "last_change_utc": "2026-11-28T08:20:32Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -230,7 +230,7 @@
       "overlap": 100.0,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T08:07:00Z",
-      "src_age_days": 0.0,
+      "src_age_days": 0.7,
       "status_last": "ok",
       "group": "igareck",
       "name": "WHITE-CIDR-RU-all",
@@ -240,7 +240,7 @@
       "runs": 4,
       "distinct_hashes": 1,
       "last_change_utc": "2026-11-25T12:47:47Z",
-      "days_since_change": 2.8,
+      "days_since_change": 3.5,
       "err_rows": 0,
       "zero_rows": 3,
       "err_series": 3,
@@ -253,7 +253,7 @@
       "overlap": null,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T10:01:00+03:00",
-      "src_age_days": 0.1,
+      "src_age_days": 0.7,
       "status_last": "0",
       "group": "igareck",
       "name": "WHITE-CIDR-RU-checked",
@@ -263,7 +263,7 @@
       "runs": 5,
       "distinct_hashes": 1,
       "last_change_utc": "2026-11-27T01:47:44Z",
-      "days_since_change": 1.3,
+      "days_since_change": 1.9,
       "err_rows": 0,
       "zero_rows": 4,
       "err_series": 2,
@@ -276,7 +276,7 @@
       "overlap": null,
       "uniq_zero_window": false,
       "src_ts_last": "2026-11-28T10:01:00+03:00",
-      "src_age_days": 0.1,
+      "src_age_days": 0.7,
       "status_last": "0",
       "group": "igareck",
       "name": "WHITE-SNI-RU-all",
@@ -286,7 +286,7 @@
       "runs": 6,
       "distinct_hashes": 6,
       "last_change_utc": "2026-11-28T07:26:13Z",
-      "days_since_change": 0.1,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -309,7 +309,7 @@
       "runs": 9,
       "distinct_hashes": 9,
       "last_change_utc": "2026-11-28T07:26:13Z",
-      "days_since_change": 0.1,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -332,7 +332,7 @@
       "runs": 10,
       "distinct_hashes": 10,
       "last_change_utc": "2026-11-28T08:00:16Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -355,7 +355,7 @@
       "runs": 10,
       "distinct_hashes": 10,
       "last_change_utc": "2026-11-28T08:00:16Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 0,
       "zero_rows": 0,
       "err_series": 0,
@@ -378,7 +378,7 @@
       "runs": 5,
       "distinct_hashes": 4,
       "last_change_utc": "2026-11-28T08:20:32Z",
-      "days_since_change": 0.0,
+      "days_since_change": 0.7,
       "err_rows": 1,
       "zero_rows": 0,
       "err_series": 0,
@@ -461,143 +461,27 @@
   "twins": [
     {
       "group": "igareck",
-      "hash": "08d82533",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-28T07:26:13Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "0af9ad47",
-      "sources": [
+      "pair": [
         "Vless-Reality-White-Lists-Rus-Mobile",
         "WHITE-CIDR-RU-all"
       ],
-      "snapshots": 1,
-      "last_utc": "2026-11-25T19:24:57Z"
+      "common": 10,
+      "same": 4,
+      "same_size": 7,
+      "last_hash": "697bf4b4",
+      "last_same_utc": "2026-11-28T08:20:32Z"
     },
     {
       "group": "igareck",
-      "hash": "1fd6eb7d",
-      "sources": [
+      "pair": [
         "vless_lite",
         "vless_universal"
       ],
-      "snapshots": 1,
-      "last_utc": "2026-11-25T19:24:57Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "30b85767",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-28T08:00:16Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "4ae6c4c3",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-26T03:38:42Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "523a983c",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-26T07:41:11Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "5e66eabb",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-27T01:47:44Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "624ae6cd",
-      "sources": [
-        "Vless-Reality-White-Lists-Rus-Mobile",
-        "WHITE-CIDR-RU-all"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-27T12:43:14Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "6376b46e",
-      "sources": [
-        "Vless-Reality-White-Lists-Rus-Mobile",
-        "WHITE-CIDR-RU-all"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-26T03:38:42Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "697bf4b4",
-      "sources": [
-        "Vless-Reality-White-Lists-Rus-Mobile",
-        "WHITE-CIDR-RU-all"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-28T08:20:32Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "8d0add7a",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-27T12:43:14Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "a0e2015c",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-26T17:03:34Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "c1ee7419",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-25T12:47:47Z"
-    },
-    {
-      "group": "igareck",
-      "hash": "cbfd4d4c",
-      "sources": [
-        "vless_lite",
-        "vless_universal"
-      ],
-      "snapshots": 1,
-      "last_utc": "2026-11-26T02:37:01Z"
+      "common": 10,
+      "same": 10,
+      "same_size": 10,
+      "last_hash": "30b85767",
+      "last_same_utc": "2026-11-28T08:00:16Z"
     }
   ],
   "watch": [
@@ -621,10 +505,9 @@
     }
   ],
   "notes": [
-    "данных за 2.8 сут из 7 — отчёт неполный, полный будет когда журнал накроет всё окно",
-    "состав источников менялся 2026-11-25T07:52:37+03:00 — uniq и КПД несравнимы через эту дату (история subscription-sources.txt)",
+    "данных за 3.5 сут из 7 — отчёт неполный, полный будет когда журнал накроет всё окно",
     "кандидаты uniq=0: решение — только после ПОЛНОГО недельного окна и с учётом смен состава группы (критерий сверки 25–26.11)",
     "журнал событийный: строки пишутся при смене хеша/статуса и в суточные контрольные точки, поэтому ERR/0 — минимумы, а не доли всех запусков"
   ],
-  "sources_changed_utc": "2026-11-25T07:52:37+03:00"
+  "sources_changed_utc": "2026-11-25T04:52:37Z"
 }
