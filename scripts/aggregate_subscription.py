@@ -178,6 +178,15 @@ SHRINK_RATIO_DEFAULT = 0.5    # порог деградации по умолч�
 SHRINK_RATIO_IGARECK = 0.15   # порог igareck-группы: список автора «дышит» между циклами
                               # генератора (замеры коммитов 23–25.11.2026: 176–1369 строк),
                               # штатные просадки — не авария; коллапс ловится и так
+SHRINK_RATIO_CEPREU = 0.15    # порог cepreu54-группы (правка 9.3-1): доминирующий
+                              # источник clean-2 — авто-срез живых серверов автора,
+                              # по журналу 266–996 строк (x3,8; замеры 21–29.11.2026).
+                              # Файл пишется на гребне волны, штатный спад к норме —
+                              # 33–35% прежнего: порог 50% плюс заморозка базы красным
+                              # прогоном дали серию отказов #24/#28/#29/#30 (до ручного
+                              # allow_shrink). Коллапс (clean-2 исчез: ~3% строк от
+                              # clean/clean-3) ловится и порогом 15%; просадки в полосе
+                              # 15–50% проходят тихо и видны в недельном отчёте.
 
 RETRY_AFTER_CAP = 60         # потолок паузы по Retry-After: злой заголовок (600 с) не убьёт job
 
@@ -1810,7 +1819,7 @@ def main():
         try:
             stats = run_group(cepreu54_urls, "CEPREU54", "cepreu54", dedup=True,
                               allow_shrink=args.allow_shrink, also_xhttp=True,
-                              journal_keys=journal_keys)
+                              shrink_ratio=SHRINK_RATIO_CEPREU, journal_keys=journal_keys)
             if stats:
                 group_stats.append(stats)
         except AggregationError as e:
