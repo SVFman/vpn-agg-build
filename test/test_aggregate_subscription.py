@@ -356,6 +356,33 @@ class TestSave(unittest.TestCase):
                                   shrink_ratio=agg.SHRINK_RATIO_IGARECK)
         self.assertEqual(len(self.read("grp.txt").splitlines()), 1067)  # прежний файл цел
 
+    # ---- правка 9.3-1: порог cepreu54 15% (clean-2 «дышит» 266–996 строк) ----
+
+    def test_cepreu_ratio_allows_cycle_swing(self):
+        # clean-2 — авто-срез живых серверов, по журналу 266–996 строк (x3,8):
+        # файл записан на пике (812), спад к норме — 275 (34%) — штатная
+        # просадка cepreu54-группы, не деградация (шаблон #24/#28/#29/#30).
+        self._plant_old("grp", 812)
+        agg.save_subscription([f"ss://n{i}" for i in range(275)], "grp",
+                              shrink_ratio=agg.SHRINK_RATIO_CEPREU)
+        self.assertEqual(len(self.read("grp.txt").splitlines()), 275)
+
+    def test_cepreu_ratio_still_rejects_collapse(self):
+        # Коллапс: clean-2 исчез — остаются clean+clean-3 (~28 из 812, 3,4%),
+        # ниже порога 15% — красный прогон, прежний файл цел.
+        self._plant_old("grp", 812)
+        with self.assertRaises(agg.ShrinkRejected):
+            agg.save_subscription([f"ss://n{i}" for i in range(28)], "grp",
+                                  shrink_ratio=agg.SHRINK_RATIO_CEPREU)
+        self.assertEqual(len(self.read("grp.txt").splitlines()), 812)
+
+    def test_cepreu_ratio_boundary_15_percent_allowed(self):
+        # Ровно 15% — не деградация: отказ только при строгом < old * ratio.
+        self._plant_old("grp", 200)
+        agg.save_subscription([f"ss://n{i}" for i in range(30)], "grp",
+                              shrink_ratio=agg.SHRINK_RATIO_CEPREU)
+        self.assertEqual(len(self.read("grp.txt").splitlines()), 30)
+
     def test_max_lines_trim(self):
         agg.save_subscription([f"ss://{i}" for i in range(agg.MAX_LINES + 5)], "grp")
         self.assertEqual(len(self.read("grp.txt").splitlines()), agg.MAX_LINES)
