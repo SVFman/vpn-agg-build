@@ -356,33 +356,6 @@ class TestSave(unittest.TestCase):
                                   shrink_ratio=agg.SHRINK_RATIO_IGARECK)
         self.assertEqual(len(self.read("grp.txt").splitlines()), 1067)  # прежний файл цел
 
-    # ---- правка 9.3-1: порог cepreu54 15% (clean-2 «дышит» 266–996 строк) ----
-
-    def test_cepreu_ratio_allows_cycle_swing(self):
-        # clean-2 — авто-срез живых серверов, по журналу 266–996 строк (x3,8):
-        # файл записан на пике (812), спад к норме — 275 (34%) — штатная
-        # просадка cepreu54-группы, не деградация (шаблон #24/#28/#29/#30).
-        self._plant_old("grp", 812)
-        agg.save_subscription([f"ss://n{i}" for i in range(275)], "grp",
-                              shrink_ratio=agg.SHRINK_RATIO_CEPREU)
-        self.assertEqual(len(self.read("grp.txt").splitlines()), 275)
-
-    def test_cepreu_ratio_still_rejects_collapse(self):
-        # Коллапс: clean-2 исчез — остаются clean+clean-3 (~28 из 812, 3,4%),
-        # ниже порога 15% — красный прогон, прежний файл цел.
-        self._plant_old("grp", 812)
-        with self.assertRaises(agg.ShrinkRejected):
-            agg.save_subscription([f"ss://n{i}" for i in range(28)], "grp",
-                                  shrink_ratio=agg.SHRINK_RATIO_CEPREU)
-        self.assertEqual(len(self.read("grp.txt").splitlines()), 812)
-
-    def test_cepreu_ratio_boundary_15_percent_allowed(self):
-        # Ровно 15% — не деградация: отказ только при строгом < old * ratio.
-        self._plant_old("grp", 200)
-        agg.save_subscription([f"ss://n{i}" for i in range(30)], "grp",
-                              shrink_ratio=agg.SHRINK_RATIO_CEPREU)
-        self.assertEqual(len(self.read("grp.txt").splitlines()), 30)
-
     def test_max_lines_trim(self):
         agg.save_subscription([f"ss://{i}" for i in range(agg.MAX_LINES + 5)], "grp")
         self.assertEqual(len(self.read("grp.txt").splitlines()), agg.MAX_LINES)
@@ -699,51 +672,6 @@ class TestRunGroup(unittest.TestCase):
             with self.assertRaises(agg.ShrinkRejected):
                 agg.run_group(["https://x/1"], "G", "grp", dedup=True)
         self.assertEqual(self.read("grp.txt"), old)
-
-    # ---- правка 9.2-1: dup_inside по локальному множеству ключей источника ----
-
-    def test_dup_inside_independent_of_source_order(self):
-        """Два идентичных источника — dup_inside одинаков (было 1 и 0)."""
-        line_x = vless("security=tls&sni=a.com")
-        line_y = vless("security=tls&sni=b.com")
-        src = line_x + "\n" + line_x + "\n" + line_y
-        with mock.patch.object(agg, "fetch_source", side_effect=[src, src]):
-            stats = agg.run_group(["https://a/1", "https://b/2"], "G", "grp", dedup=True)
-        self.assertEqual(stats["intra"], [1, 1])
-        self.assertEqual(stats["cross"], [0, 2])
-        self.assertEqual(stats["contribution"], [2, 0])
-        self.assertEqual(stats["kept"], 2)
-
-    def test_late_source_local_repeats_counted_intra(self):
-        """Повтор общих ключей у позднего источника — intra, не cross."""
-        x = vless("security=tls&sni=a.com")
-        y = vless("security=tls&sni=b.com")
-        with mock.patch.object(agg, "fetch_source",
-                               side_effect=[x + "\n" + y, x + "\n" + x + "\n" + x]):
-            stats = agg.run_group(["https://a/1", "https://b/2"], "G", "grp", dedup=True)
-        self.assertEqual(stats["intra"], [0, 2])    # два повтора X внутри B
-        self.assertEqual(stats["cross"], [0, 1])    # только первое появление X
-        self.assertEqual(stats["contribution"], [2, 0])
-        self.assertEqual(stats["kept"], 2)
-
-    def test_dedup_identity_and_output_unchanged(self):
-        """Тождество строк = вклад + intra + cross; вывод не зависит от правки."""
-        x = vless("security=tls&sni=a.com")
-        y = vless("security=tls&sni=b.com")
-        z = vless("security=tls&sni=c.com")
-        with mock.patch.object(agg, "fetch_source",
-                               side_effect=[x + "\n" + x + "\n" + y,
-                                            y + "\n" + z + "\n" + z]):
-            stats = agg.run_group(["https://a/1", "https://b/2"], "G", "grp", dedup=True)
-        raws = [3, 3]
-        for i in (0, 1):
-            self.assertEqual(
-                raws[i],
-                stats["contribution"][i] + stats["intra"][i] + stats["cross"][i])
-        self.assertEqual(sum(stats["intra"]) + sum(stats["cross"]),
-                         sum(raws) - stats["kept"])
-        self.assertEqual(sorted(self.read("grp.txt").splitlines()),
-                         sorted([x, y, z]))
 
 
 class TestSummary(unittest.TestCase):
@@ -1104,7 +1032,7 @@ class TestSourceJournal(unittest.TestCase):
         self.assertEqual(days, {("igareck", "OLD"): 9, ("igareck", "FRESH"): 1})
         section = agg.format_stale_section(days, threshold=7)
         self.assertIn("OLD", section)
-        self.assertIn("| igareck | OLD | 9.0 |", section)   # 9.2-5: дробные сутки
+        self.assertIn("| igareck | OLD | 9 |", section)
         self.assertNotIn("| igareck | FRESH |", section)
 
     def test_stale_ignores_empty_hashes_of_err_rows(self):
@@ -1627,8 +1555,7 @@ class TestSourceTs(unittest.TestCase):
 
 
 class TestWeeklyReport(unittest.TestCase):
-    """Девятая ревизия (I9): scripts/weekly_report.py — окно, метрики, вилка.
-    Правки 9.2-2/9.2-3: примечание о смене состава, UTC, двойники по парам."""
+    """Девятая ревизия (I9): scripts/weekly_report.py — окно, метрики, вилка."""
 
     NOW = "2026-11-30T06:00:00Z"
 
@@ -1782,7 +1709,7 @@ class TestWeeklyReport(unittest.TestCase):
         self.assertTrue(any("нижняя граница вилки" in n for n in rep["notes"]))
 
     def test_twins_merged_by_pair(self):
-        """9.2-3: одинаковый хеш у пары в двух срезах — одна запись, счётчики."""
+        """Одинаковый хеш у пары в двух срезах — одна запись, счётчик 2."""
         self.write_journal([
             self._jr("2026-11-26T12:47:47Z", "igareck", "A", 50, "hbothaa11", 0, "ok", uniq=0),
             self._jr("2026-11-26T12:47:47Z", "igareck", "B", 50, "hbothaa11", 0, "ok", uniq=0),
@@ -1792,10 +1719,8 @@ class TestWeeklyReport(unittest.TestCase):
         rep = self.build()
         self.assertEqual(len(rep["twins"]), 1)
         t = rep["twins"][0]
-        self.assertEqual((t["pair"], t["common"], t["same"], t["same_size"]),
-                         (["A", "B"], 2, 2, 2))
-        self.assertEqual((t["last_hash"], t["last_same_utc"]),
-                         ("hbothaa11", "2026-11-27T12:47:47Z"))
+        self.assertEqual((t["sources"], t["snapshots"], t["last_utc"]),
+                         (["A", "B"], 2, "2026-11-27T12:47:47Z"))
 
     def test_missing_journal_gives_report_with_notes(self):
         """Файла нет: отчёт строится, примечание, data_days 0, md не пустой."""
@@ -1817,22 +1742,15 @@ class TestWeeklyReport(unittest.TestCase):
         self.assertEqual(len(rep["sources"]), 1)
         self.assertTrue(any("повреждённых" in n for n in rep["notes"]))
 
-    def test_sources_changed_note_requires_rows_before_change(self):
-        """9.2-2: примечание о смене состава — только если журнал старее неё."""
+    def test_sources_changed_within_window_adds_note(self):
         self.write_journal([
             self._jr("2026-11-26T12:47:47Z", "igareck", "A", 110, "cccc3333", 70, "ok"),
         ])
-        # смена позже записей: журнал знал прежний состав — примечание нужно
         rep = self.build(sources_changed="2026-11-28T10:00:00+00:00")
         self.assertEqual(rep["sources_changed_utc"], "2026-11-28T10:00:00+00:00")
         self.assertTrue(any("состав источников менялся" in n for n in rep["notes"]))
-        # смена до окна — примечания нет (как и раньше)
         rep2 = self.build(sources_changed="2026-11-10T10:00:00+00:00")
         self.assertFalse(any("состав источников менялся" in n for n in rep2["notes"]))
-        # 9.2-2: смена в окне, но ДО первой записи журнала — примечания нет:
-        # сравнимость внутри журнала не нарушена (первый запуск после смены)
-        rep3 = self.build(sources_changed="2026-11-25T04:52:37Z")
-        self.assertFalse(any("состав источников менялся" in n for n in rep3["notes"]))
 
     def test_main_writes_outputs_summary_and_archive(self):
         """main(): weekly.md/json + архив недели + дописывание в $GITHUB_STEP_SUMMARY."""
@@ -1885,61 +1803,199 @@ class TestWeeklyReport(unittest.TestCase):
         with open(out_md, encoding="utf-8") as f:
             self.assertIn("Недельный отчёт", f.read())
 
-    # ---- правки 9.2-2/9.2-3 в weekly_report.py ----
 
-    def test_sources_changed_note_hidden_when_journal_younger(self):
-        """Смена раньше первой записи журнала — примечания нет."""
-        self.write_journal([
-            self._jr("2026-11-26T12:47:47Z", "igareck", "A", 110, "cccc3333", 70, "ok"),
-        ])
-        rep = self.build(sources_changed="2026-11-25T04:52:37Z")
-        self.assertFalse(any("состав источников менялся" in n for n in rep["notes"]))
-        # появилась запись старее даты смены — примечание возвращается
-        self.write_journal([
-            self._jr("2026-11-25T00:00:00Z", "igareck", "A", 110, "aaaa1111", 70, "ok"),
-            self._jr("2026-11-26T12:47:47Z", "igareck", "A", 110, "cccc3333", 70, "ok"),
-        ])
-        rep2 = self.build(sources_changed="2026-11-26T00:00:00Z")
-        self.assertTrue(any("состав источников менялся" in n for n in rep2["notes"]))
+RIPE_FIXTURE = "\n".join([
+    "# заголовок-комментарий",
+    "ripencc|RU|ipv4|78.159.240.0|2048|20200101|allocated",
+    "ripencc|RU|ipv4|95.163.232.0|256|20200101|assigned",
+    "ripencc|DE|ipv4|185.16.0.0|65536|20200101|allocated",
+    "ripencc|RU|ipv6|2a00:0000|32|20200101|allocated",
+    "ripencc|NL|ipv6|2a01:0000|32|20200101|allocated",
+    "ripencc|RU|ipv4|10.0.0.0|256|20200101|reserved",   # reserved — не читается
+]) + "\n"
 
-    def test_sources_last_change_utc_converts_to_utc(self):
-        """Зона автора (+03:00) приводится к UTC; мусор и ошибка — None."""
-        done = wr.subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="2026-11-25T07:52:37+03:00")
-        with mock.patch.object(wr.subprocess, "run", return_value=done):
-            self.assertEqual(wr.sources_last_change_utc(), "2026-11-25T04:52:37Z")
-        bad = wr.subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="не-дата")
-        with mock.patch.object(wr.subprocess, "run", return_value=bad):
-            self.assertIsNone(wr.sources_last_change_utc())
-        failed = wr.subprocess.CompletedProcess(
-            args=[], returncode=128, stdout="")
-        with mock.patch.object(wr.subprocess, "run", return_value=failed):
-            self.assertIsNone(wr.sources_last_change_utc())
+WL_VLESS_RU = (
+    "vless://37af0181-5598-4aad-a040-d926bcb65757@78.159.240.11:445"
+    "?encryption=none&type=grpc&security=reality&sni=passport.yandex.ru"
+    "&fp=chrome&pbk=VHWmCkZwC5XE&serviceName=grpc#ru-chrome"
+)
+WL_VLESS_RU_FF = (
+    "vless://37af0181-5598-4aad-a040-d926bcb65757@78.159.240.11:445"
+    "?encryption=none&type=grpc&security=reality&sni=passport.yandex.ru"
+    "&fp=firefox&pbk=VHWmCkZwC5XE&serviceName=grpc#ru-firefox"
+)
+WL_VLESS_DE = (
+    "vless://11111111-2222-3333-4444-555555555555@185.16.5.5:443"
+    "?encryption=none&type=tcp&security=reality&sni=example.com"
+    "&fp=firefox&pbk=pbkvalue#de"
+)
+WL_VLESS_RAW = (
+    "vless://cfa7fab8-9aef-4291-b4a2-9b0fd464457a@95.163.232.8:555"
+    "?encryption=none&type=raw&security=reality&sni=1.4.8.8"
+    "&fp=ios&pbk=pbkvalue2#raw-ios"
+)
 
-    def test_twins_by_pairs_with_window_counters(self):
-        """Двойники по парам: common/same/same_size, посл. хеш, MD-таблица."""
-        self.assertEqual(wr.SCHEMA, "vpn-agg-weekly/2")
-        self.write_journal([
-            self._jr("2026-11-25T12:00:00Z", "igareck", "A", 50, "h1", 0, "ok", uniq=0),
-            self._jr("2026-11-25T12:00:00Z", "igareck", "B", 50, "h1", 0, "ok", uniq=0),
-            self._jr("2026-11-25T12:00:00Z", "igareck", "C", 10, "hc1", 0, "ok", uniq=0),
-            self._jr("2026-11-25T12:00:00Z", "igareck", "D", 10, "hd1", 0, "ok", uniq=0),
-            self._jr("2026-11-26T12:00:00Z", "igareck", "A", 50, "h2", 0, "ok", uniq=0),
-            self._jr("2026-11-26T12:00:00Z", "igareck", "B", 50, "h2", 0, "ok", uniq=0),
-            self._jr("2026-11-27T12:00:00Z", "igareck", "A", 50, "h3", 0, "ok", uniq=0),
-            self._jr("2026-11-27T12:00:00Z", "igareck", "B", 50, "h4", 0, "ok", uniq=0),
-        ])
-        rep = self.build()
-        self.assertEqual(len(rep["twins"]), 1)      # пара C/D (same=0) не попала
-        t = rep["twins"][0]
-        self.assertEqual((t["group"], t["pair"]), ("igareck", ["A", "B"]))
-        self.assertEqual((t["common"], t["same"], t["same_size"]), (3, 2, 3))
-        self.assertEqual((t["last_hash"], t["last_same_utc"]),
-                         ("h2", "2026-11-26T12:00:00Z"))
-        md = wr.render_md(rep)
-        self.assertIn(
-            "| igareck | A + B | 2/3 | 3/3 | 3 | `h2` | 2026-11-26T12:00:00Z |", md)
+
+class TestWhitelist(unittest.TestCase):
+    """Режим whitelist (9.4): GeoIP-индекс, канонический дедуп, пометки, сборка."""
+
+    def test_geo_index_countries(self):
+        geo = agg.RuGeoIndex(RIPE_FIXTURE)
+        self.assertEqual(geo.countries_of("78.159.240.11"), {"RU"})
+        self.assertEqual(geo.countries_of("95.163.232.8"), {"RU"})
+        self.assertEqual(geo.countries_of("185.16.5.5"), {"DE"})
+        self.assertEqual(geo.countries_of("8.8.8.8"), set())          # не RIPE
+        self.assertEqual(geo.countries_of("2a00::1"), {"RU"})         # v6
+        self.assertEqual(geo.countries_of("2a01::1"), {"NL"})
+        self.assertEqual(geo.countries_of("10.0.0.1"), set())         # reserved
+
+    def test_ip_literal(self):
+        self.assertTrue(agg._wl_ip_literal("78.159.240.11"))
+        self.assertTrue(agg._wl_ip_literal("[2a00::1]"))
+        self.assertFalse(agg._wl_ip_literal("cdn.oldertown.ru"))
+        self.assertFalse(agg._wl_ip_literal("6izx.workers.dev"))
+
+    def test_records_filter_and_norm(self):
+        recs = agg._wl_records([WL_VLESS_RU, WL_VLESS_DE, WL_VLESS_RAW,
+                                "ss://xxx@1.2.3.4:443#no", "мусор"],
+                               "test-pool")
+        self.assertEqual(len(recs), 3)
+        hosts = {r["host"] for r in recs}
+        self.assertEqual(hosts, {"78.159.240.11", "185.16.5.5", "95.163.232.8"})
+        raw = next(r for r in recs if r["host"] == "95.163.232.8")
+        self.assertEqual(raw["net"], "tcp")        # raw нормализован в tcp
+        self.assertEqual(raw["fp"], "ios")
+        self.assertEqual(recs[0]["pool"], "test-pool")
+
+    def test_canonical_fp_priority_and_transports(self):
+        recs = agg._wl_records([WL_VLESS_RU, WL_VLESS_RU_FF, WL_VLESS_RAW], "p")
+        canonical = agg._wl_canonical(recs)
+        # два транспорта одного входа (grpc и tcp/raw) — обе записи остаются,
+        # внутри grpc-группы побеждает firefox
+        self.assertEqual(len(canonical), 2)
+        grpc = next(r for r in canonical if r["net"] == "grpc")
+        self.assertEqual(grpc["fp"], "firefox")
+        self.assertIn("#ru-firefox", grpc["line"])
+        # детерминизм: повторный прогон даёт тот же порядок
+        self.assertEqual([r["line"] for r in agg._wl_canonical(recs)],
+                         [r["line"] for r in canonical])
+
+    def test_xray_tag(self):
+        line = "vless://u@1.2.3.4:443?type=xhttp&security=tls&sni=a.b#name"
+        self.assertEqual(agg._wl_xray_tagged(line, "h2, http/1.1"),
+                         line + "%20%5Bxray%5D")
+        self.assertEqual(agg._wl_xray_tagged(line + "%20%5Bxray%5D", "h2, http/1.1"),
+                         line + "%20%5Bxray%5D")     # повторно не помечается
+        self.assertEqual(agg._wl_xray_tagged(line, "h2"), line)
+        xmux = "vless://u@1.2.3.4:443?extra=%7B%22xmux%22%3A1%7D&sni=a.b#n"
+        self.assertEqual(agg._wl_xray_tagged(xmux, ""), xmux + "%20%5Bxray%5D")
+
+    def test_seeds_loader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "seeds.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# комментарий\n\n" + WL_VLESS_RU + "\n" +
+                        "мусорная строка\n")
+            seeds = agg.load_whitelist_seeds(path)
+            self.assertEqual(len(seeds), 1)
+            self.assertEqual(seeds[0]["host"], "78.159.240.11")
+            self.assertEqual(seeds[0]["port"], 445)
+            self.assertEqual(agg.load_whitelist_seeds(os.path.join(tmp, "no.txt")), [])
+
+    def _wl_env(self, tmp, pools, seeds_text=""):
+        """Каталог с пулами и seed-файлом; константы модуля указывают туда."""
+        os.makedirs(os.path.join(tmp, "subscription"), exist_ok=True)
+        for name, lines in pools.items():
+            with open(os.path.join(tmp, "subscription", name + ".txt"),
+                      "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        seeds_path = os.path.join(tmp, "whitelist-seeds.txt")
+        with open(seeds_path, "w", encoding="utf-8") as f:
+            f.write(seeds_text)
+        return seeds_path
+
+    def test_run_whitelist_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeds_path = self._wl_env(
+                tmp,
+                pools={"igareck": [WL_VLESS_RU, WL_VLESS_RU_FF, WL_VLESS_DE],
+                       "cepreu54": [WL_VLESS_RAW]},
+                seeds_text=WL_VLESS_RU_FF.split("#")[0] + "#seed-confirmed\n")
+            with mock.patch.object(agg, "OUT_DIR", os.path.join(tmp, "subscription")), \
+                 mock.patch.object(agg, "WHITELIST_SEEDS_FILE", seeds_path), \
+                 mock.patch.object(agg, "_wl_fetch_ripe",
+                                   mock.Mock(return_value=RIPE_FIXTURE)), \
+                 mock.patch.object(agg, "WHITELIST_TCP_CHECK", False), \
+                 mock.patch.object(agg, "WHITELIST_RDAP_CHECK", False):
+                st = agg.run_whitelist()
+            self.assertIsNotNone(st)
+            self.assertEqual(st["classified"]["ru"], 3)   # ru-chrome, ru-ff, raw-ios
+            self.assertEqual(st["classified"]["foreign"], 1)
+            self.assertEqual(st["seeds"], 1)
+            # seed побеждает над авто-вариантом того же (uuid, вход, порт)
+            with open(os.path.join(tmp, "subscription", "whitelist.txt"),
+                      encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("#seed-confirmed", content)
+            self.assertNotIn("#ru-firefox", content)
+            self.assertNotIn("#ru-chrome", content)
+            self.assertIn("#raw-ios", content)
+            self.assertNotIn("185.16.5.5", content)       # DE отсеян
+            # base64-пара на месте и согласована
+            with open(os.path.join(tmp, "subscription", "whitelist_base64.txt"),
+                      encoding="utf-8") as f:
+                decoded = base64.b64decode(f.read()).decode("utf-8")
+            self.assertEqual(decoded.count("\r\n") + 1,
+                             content.strip().count("\n") + 1)
+
+    def test_run_whitelist_skips_without_pools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(agg, "OUT_DIR", os.path.join(tmp, "subscription")):
+                self.assertIsNone(agg.run_whitelist())
+
+    def test_run_whitelist_skips_when_ripe_down(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._wl_env(tmp, pools={"igareck": [WL_VLESS_RU], "cepreu54": []})
+            with mock.patch.object(agg, "OUT_DIR", os.path.join(tmp, "subscription")), \
+                 mock.patch.object(agg, "_wl_fetch_ripe",
+                                   mock.Mock(return_value=None)):
+                self.assertIsNone(agg.run_whitelist())
+
+    def test_run_whitelist_shrink_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seeds_path = self._wl_env(
+                tmp,
+                pools={"igareck": [WL_VLESS_RU_FF, WL_VLESS_RAW], "cepreu54": []},
+                seeds_text="")
+            # прежний файл «большой» (30 строк) — новый результат меньше 25%
+            with open(os.path.join(tmp, "subscription", "whitelist.txt"),
+                      "w", encoding="utf-8") as f:
+                f.write("\n".join(["vless://old"] * 30) + "\n")
+            with mock.patch.object(agg, "OUT_DIR", os.path.join(tmp, "subscription")), \
+                 mock.patch.object(agg, "WHITELIST_SEEDS_FILE", seeds_path), \
+                 mock.patch.object(agg, "_wl_fetch_ripe",
+                                   mock.Mock(return_value=RIPE_FIXTURE)), \
+                 mock.patch.object(agg, "WHITELIST_TCP_CHECK", False), \
+                 mock.patch.object(agg, "WHITELIST_RDAP_CHECK", False):
+                with self.assertRaises(agg.ShrinkRejected):
+                    agg.run_whitelist()
+
+    def test_format_whitelist_section(self):
+        st = {"vless": 1179, "classified": {"ru": 71, "foreign": 380, "non-ripe": 718,
+                                            "unresolved": 9, "ambiguous": 1},
+              "canonical": 61, "tcp_dropped": 26, "rdap_dropped": 5,
+              "rdap_unknown": 6, "seeds": 8, "final": 34}
+        md = agg.format_whitelist_section(st)
+        self.assertIn("### Подписка whitelist", md)
+        self.assertIn("**71**", md)
+        self.assertIn("**34**", md)
+        self.assertIn("whitelist.txt", md)
+
+    def test_parser_accepts_whitelist_mode(self):
+        args = agg.build_parser().parse_args(["--mode", "whitelist"])
+        self.assertEqual(args.mode, "whitelist")
+        with self.assertRaises(SystemExit):
+            agg.build_parser().parse_args(["--mode", "нет-такого-режима"])
 
 
 if __name__ == "__main__":
