@@ -146,9 +146,29 @@ subscription-sources.txt). Удачный ответ сохраняется, п�
   состава источников (дата смены — по истории subscription-sources.txt),
   соответствие «источник → владелец» — статический словарь в скрипте,
   целиком выносится в weekly.json.
+
+Обновление 9.4 (декабрь 2026, по итогам ночного теста 01.12 в режиме
+«белых списков» мобильного оператора):
+- новый режим whitelist и подписка subscription/whitelist.txt (+ _base64):
+  из уже собранных пулов igareck/cepreu54 отбираются vless-конфиги, чей
+  ВХОДНОЙ адрес зарегистрирован в РФ (все выжившие той ночью — RU-хостинг,
+  France/Finland умерли даже при ручном подключении);
+- ступени: страна по файлу делегаций RIPE (строго все адреса RU) →
+  канонический дедуп по (uuid, вход, транспорт, security) с предпочтением
+  fp=firefox → TCP-живость (env WHITELIST_TCP_CHECK, по умолчанию вкл) →
+  RDAP-верификация страны суб-назначения (env WHITELIST_RDAP_CHECK, вкл) →
+  слияние с ручными seed-ами из whitelist-seeds.txt (попадают без
+  проверок — подтверждены вручную);
+- Xray-специфичные строки (xmux, alpn с пробелом — sing-box их не
+  переваривает) помечаются «[xray]» в имени профиля;
+- сбой загрузки RIPE-файла — режим пропускается с WARN (подписка остаётся
+  прежней), пустой результат — авария, как у остальных режимов;
+- режим доступен и как --mode whitelist (читает уже собранные пулы из
+  репозитория), и в составе --mode all.
 """
 import argparse
 import base64
+import bisect
 import csv
 import datetime
 import hashlib
@@ -158,6 +178,7 @@ import json
 import os
 import random
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -178,15 +199,6 @@ SHRINK_RATIO_DEFAULT = 0.5    # порог деградации по умолч�
 SHRINK_RATIO_IGARECK = 0.15   # порог igareck-группы: список автора «дышит» между циклами
                               # генератора (замеры коммитов 23–25.11.2026: 176–1369 строк),
                               # штатные просадки — не авария; коллапс ловится и так
-SHRINK_RATIO_CEPREU = 0.15    # порог cepreu54-группы (правка 9.3-1): доминирующий
-                              # источник clean-2 — авто-срез живых серверов автора,
-                              # по журналу 266–996 строк (x3,8; замеры 21–29.11.2026).
-                              # Файл пишется на гребне волны, штатный спад к норме —
-                              # 33–35% прежнего: порог 50% плюс заморозка базы красным
-                              # прогоном дали серию отказов #24/#28/#29/#30 (до ручного
-                              # allow_shrink). Коллапс (clean-2 исчез: ~3% строк от
-                              # clean/clean-3) ловится и порогом 15%; просадки в полосе
-                              # 15–50% проходят тихо и видны в недельном отчёте.
 
 RETRY_AFTER_CAP = 60         # потолок паузы по Retry-After: злой заголовок (600 с) не убьёт job
 
@@ -269,6 +281,35 @@ SUPPORTED_SCHEMES = (
     "tuic://",
     "wireguard://",
 )
+
+# ---------- Режим whitelist (9.4): подписка под «белые списки» ----------
+# Основание — ночной тест 01.12.2026: в whitelist-режиме мобильного оператора
+# выжили только конфиги с входными адресами, зарегистрированными в РФ
+# (6 бэкендов / 7 IP — Yandex Cloud, Timeweb, REG.RU, CDN-пул BeeLine);
+# идентичные транспорты на France/Finland не подключались даже вручную.
+# Фильтр по стране входа — необходимое условие, не гарантия: итоговый список —
+# КАНДИДАТЫ под режим, финальная проверка — ручной тест на устройстве.
+
+WHITELIST_PREFIX = "whitelist"
+WHITELIST_POOLS = ("igareck", "cepreu54")   # подписки-пулы на вход фильтра
+WHITELIST_SCHEMES = ("vless",)              # база доказательств — только vless
+RIPE_DELEGATED_URL = os.environ.get(
+    "RIPE_DELEGATED_URL",
+    "https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-latest")
+WHITELIST_TCP_CHECK = os.environ.get("WHITELIST_TCP_CHECK", "1") == "1"
+WHITELIST_RDAP_CHECK = os.environ.get("WHITELIST_RDAP_CHECK", "1") == "1"
+WHITELIST_TCP_TIMEOUT = _env_int("WHITELIST_TCP_TIMEOUT", 3)
+WHITELIST_RDAP_TIMEOUT = _env_int("WHITELIST_RDAP_TIMEOUT", 12)
+WHITELIST_DNS_WORKERS = _env_int("WHITELIST_DNS_WORKERS", 16)
+WHITELIST_TCP_WORKERS = _env_int("WHITELIST_TCP_WORKERS", 24)
+WHITELIST_RDAP_WORKERS = _env_int("WHITELIST_RDAP_WORKERS", 4)
+WHITELIST_SEEDS_FILE = "whitelist-seeds.txt"
+SHRINK_RATIO_WHITELIST = 0.25   # список живо дышит (TCP-проверка), порог мягче
+
+# Канонический выбор внутри группы дублей: firefox доминировал среди
+# выживших ночью 01.12 — он первый; raw/splithttp — синонимы tcp/xhttp.
+FP_PRIORITY = {"firefox": 0, "chrome": 1, "ios": 2, "safari": 3, "edge": 4}
+NET_NORM = {"raw": "tcp", "splithttp": "xhttp"}
 
 
 class AggregationError(Exception):
@@ -1063,6 +1104,409 @@ def save_xhttp_subscription(lines, prefix):
     return len(xlines)
 
 
+def _wl_ip_literal(host):
+    """True, если вход — IP-литерал (а не домен)."""
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+class RuGeoIndex:
+    """Диапазоны RIPE-региона по странам из файла делегаций, поиск бисекцией.
+
+    Страна делегации — страна держателя блока (LIR), а не конечного
+    суб-назначения: блоки «делегированы в RU, суб-назначены за рубеж»
+    отлавливает вторая ступень фильтра — RDAP-верификация финального набора.
+    Файл делегаций — разбиение (один адрес принадлежит одному блоку), но на
+    всякий случай поиск идёт назад по start'ам с потолком глубины 16.
+    """
+
+    MAX_DEPTH = 16
+
+    def __init__(self, text):
+        self.v4, self.v6 = [], []          # [(start, end, cc)], отсортированы
+        for line in text.splitlines():
+            p = line.split("|")
+            if len(p) < 7 or p[2] not in ("ipv4", "ipv6"):
+                continue
+            if p[6].strip() not in ("allocated", "assigned"):
+                continue
+            try:
+                if p[2] == "ipv4":
+                    s = int(ipaddress.IPv4Address(p[3]))
+                    e = s + int(p[4]) - 1
+                else:
+                    # RIPE пишет начало v6-диапазона усечённо — ровно столько
+                    # групп, сколько задаёт префикс («2a00:0000» для /32), без
+                    # «::»; ipaddress такое не принимает — достраиваем.
+                    start6 = p[3] if "::" in p[3] else p[3] + "::"
+                    net = ipaddress.IPv6Network(f"{start6}/{p[4]}")
+                    s, e = int(net.network_address), int(net.broadcast_address)
+            except ValueError:
+                continue
+            (self.v4 if p[2] == "ipv4" else self.v6).append((s, e, p[1]))
+        self.v4.sort()
+        self.v6.sort()
+        self._s4 = [r[0] for r in self.v4]
+        self._s6 = [r[0] for r in self.v6]
+        # prefix-max-end: maxend[i] = max(end) среди диапазонов [0..i];
+        # если maxend[i-1] < val — ниже покрывающих нет, поиск останавливается
+        self._me4 = self._prefix_max_end(self.v4)
+        self._me6 = self._prefix_max_end(self.v6)
+
+    @staticmethod
+    def _prefix_max_end(ranges):
+        out, cur = [], -1
+        for _, e, _ in ranges:
+            cur = max(cur, e)
+            out.append(cur)
+        return out
+
+    def countries_of(self, ip_text):
+        """Множество стран диапазонов, покрывающих адрес; пустое — не RIPE."""
+        try:
+            ip = ipaddress.ip_address(ip_text.strip("[]"))
+        except ValueError:
+            return set()
+        if ip.version == 4:
+            ranges, starts, maxend = self.v4, self._s4, self._me4
+        else:
+            ranges, starts, maxend = self.v6, self._s6, self._me6
+        val = int(ip)
+        out = set()
+        i = bisect.bisect_right(starts, val) - 1
+        depth = 0
+        while i >= 0 and depth < self.MAX_DEPTH:
+            s, e, cc = ranges[i]
+            if s <= val <= e:
+                out.add(cc)
+            if i == 0 or maxend[i - 1] < val:
+                break
+            i -= 1
+            depth += 1
+        return out
+
+
+def _wl_fetch_ripe():
+    """Текст файла делегаций RIPE; None — загрузка не удалась (режим пропускается)."""
+    try:
+        req = urllib.request.Request(RIPE_DELEGATED_URL,
+                                     headers={"User-Agent": DEFAULT_USER_AGENT})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        print(f"WARN [whitelist] файл делегаций RIPE недоступен "
+              f"({type(e).__name__}: {e}) — режим пропущен, "
+              f"прежняя подписка не изменена.", flush=True)
+        return None
+
+
+def _wl_resolve(hosts):
+    """DNS (потоками): домен -> отсортированные адреса; сбой — пустой список."""
+    def one(h):
+        try:
+            infos = socket.getaddrinfo(h, None, type=socket.SOCK_STREAM)
+            return h, sorted({i[4][0] for i in infos})
+        except OSError:
+            return h, []
+    out = {}
+    with ThreadPoolExecutor(WHITELIST_DNS_WORKERS) as ex:
+        for h, addrs in ex.map(one, sorted(hosts)):
+            out[h] = addrs
+    return out
+
+
+def _wl_tcp_alive(pair):
+    host, port = pair
+    try:
+        with socket.create_connection((host, port), timeout=WHITELIST_TCP_TIMEOUT):
+            return True
+    except OSError:
+        return False
+
+
+def _wl_rdap_country(ip, _retries=1):
+    """Страна inetnum по RDAP (rdap.org); None — ответ не получен (fail-open).
+
+    rdap.org за Cloudflare: синтетический браузерный User-Agent получает 403,
+    поэтому здесь свой честный UA (проверено 01.12.2026). Один ретрай с
+    паузой — на случай троттлинга пачки запросов.
+    """
+    try:
+        req = urllib.request.Request(
+            "https://rdap.org/ip/" + ip,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; vpn-agg-whitelist/9.4)"})
+        with urllib.request.urlopen(req, timeout=WHITELIST_RDAP_TIMEOUT) as r:
+            d = json.load(r)
+        return ((d.get("country") or "").split(",")[0].strip().upper() or None)
+    except Exception:
+        if _retries > 0:
+            time.sleep(0.7)
+            return _wl_rdap_country(ip, _retries - 1)
+        return None
+
+
+def _wl_records(lines, pool):
+    """Валидные vless-строки пула -> записи whitelist-фильтра.
+
+    Валидация — штатным parse_vless (vless_defect: UUID, reality-pbk/sni,
+    tls-sni), поэтому записи проходят те же правила, что и основной сбор.
+    """
+    recs = []
+    for line in lines:
+        if not line.startswith("vless://"):
+            continue
+        parsed = parse_vless(line)
+        if not parsed:
+            continue
+        try:
+            body = line[len("vless://"):].split("#", 1)[0]
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse("vless://" + body).query)
+        except Exception:
+            qs = {}
+        net = parsed["net"].lower()
+        recs.append({
+            "line": line,
+            "pool": pool,
+            "uuid": parsed["id"].lower(),
+            "host": parsed["address"],
+            "port": parsed["port"],
+            "net": NET_NORM.get(net, net),
+            "security": parsed["security"].lower(),
+            "fp": (qs.get("fp") or [""])[0].lower(),
+            "alpn": (qs.get("alpn") or [""])[0],
+        })
+    return recs
+
+
+def _wl_canonical(recs):
+    """Группировка (uuid, вход, транспорт, security) -> один канонический вариант.
+
+    fp-предпочтение по FP_PRIORITY (firefox первым — доминанта выживших 01.12),
+    при равенстве ранга побеждает первый в порядке пула (детерминировано,
+    независимо от скорости потоков). Разные входы одного бэкенда (uuid+pbk)
+    НЕ схлопываются — это дублирование каналов, а не дубль.
+    """
+    groups, order = {}, []
+    for r in recs:
+        key = (r["uuid"], r["host"], r["port"], r["net"], r["security"])
+        rank = FP_PRIORITY.get(r["fp"], 5)
+        if key not in groups:
+            groups[key] = (rank, r)
+            order.append(key)
+        elif rank < groups[key][0]:
+            groups[key] = (rank, r)
+    return [groups[k][1] for k in order]
+
+
+def _wl_xray_tagged(line, alpn):
+    """Пометка [xray] в имени профиля для Xray-специфичных строк.
+
+    xmux с диапазонами и alpn с пробелом («h2, http/1.1») — синтаксис Xray;
+    sing-box (Throne) их не переваривает, что и подтвердилось 01.12
+    (cdn.oldertown.ru работал в v2rayNG и не подключался в Throne).
+    """
+    if ("xmux" in line.lower()) or (" " in alpn):
+        if "%5Bxray%5D" not in line:
+            return line.rstrip() + "%20%5Bxray%5D"
+    return line
+
+
+def load_whitelist_seeds(path=WHITELIST_SEEDS_FILE):
+    """Ручные seed-конфиги (подтверждены тестами на устройстве).
+
+    Файл whitelist-seeds.txt в корне репозитория: по одной конфигурации в
+    строке, '#' — комментарий. Seeds попадают в подписку БЕЗ авто-проверок
+    (TCP/RDAP) — их истинность подтверждена вручную; выпавшие серверы
+    удаляются правкой файла. Дублем считается совпадение (uuid, вход, порт)
+    с авто-выборкой — seed побеждает.
+    """
+    if not os.path.exists(path):
+        return []
+    seeds = []
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or not line.startswith(SUPPORTED_SCHEMES):
+                continue
+            parsed = parse_vless(line) if line.startswith("vless://") else None
+            if parsed:
+                seeds.append({"line": line, "uuid": parsed["id"].lower(),
+                              "host": parsed["address"], "port": parsed["port"]})
+            else:
+                seeds.append({"line": line, "uuid": "", "host": "", "port": 0})
+    return seeds
+
+
+def run_whitelist(allow_shrink=False):
+    """Собирает подписку whitelist.txt из пулов igareck/cepreu54 (режим 9.4).
+
+    Ступени: vless -> страна входа по делегациям RIPE (строго: все адреса
+    RU) -> канонический дедуп -> TCP-живость -> RDAP-верификация страны ->
+    слияние с seed-ами. Возвращает статистику для сводки или None, если
+    режим пропущен (нет пулов / RIPE недоступен).
+    """
+    pool_lines = {name: [] for name in WHITELIST_POOLS}
+    missing = []
+    for name in WHITELIST_POOLS:
+        path = f"{OUT_DIR}/{name}.txt"
+        if not os.path.exists(path):
+            missing.append(path)
+            continue
+        with open(path, encoding="utf-8") as f:
+            pool_lines[name] = [l.strip() for l in f if l.strip()]
+    if all(not v for v in pool_lines.values()):
+        print(f"[whitelist] Пулы не собраны ({', '.join(missing) or 'файлы пусты'}) "
+              f"— режим пропущен.", flush=True)
+        return None
+
+    ripe_text = _wl_fetch_ripe()
+    if ripe_text is None:
+        return None
+    geo = RuGeoIndex(ripe_text)
+    print(f"[whitelist] Индекс RIPE: {len(geo.v4)} v4-диапазонов, "
+          f"{len(geo.v6)} v6-диапазонов", flush=True)
+
+    recs = []
+    for name in WHITELIST_POOLS:
+        recs.extend(_wl_records(pool_lines[name], name))
+
+    hosts = sorted({r["host"] for r in recs if not _wl_ip_literal(r["host"])})
+    resolved = _wl_resolve(hosts) if hosts else {}
+
+    def addrs_of(rec):
+        if _wl_ip_literal(rec["host"]):
+            return [rec["host"].strip("[]")]
+        return resolved.get(rec["host"], [])
+
+    cls = {"ru": 0, "foreign": 0, "non-ripe": 0, "unresolved": 0, "ambiguous": 0}
+    ru_recs = []
+    for r in recs:
+        addrs = addrs_of(r)
+        if not addrs:
+            cls["unresolved"] += 1
+            continue
+        marks = set()
+        for a in addrs:
+            ccs = geo.countries_of(a)
+            if not ccs:
+                marks.add("non-ripe")
+            elif ccs == {"RU"}:
+                marks.add("RU")
+            elif "RU" in ccs:
+                marks.add("ambiguous")
+            else:
+                marks.add("foreign")
+        if "non-ripe" in marks:
+            cls["non-ripe"] += 1
+        elif "ambiguous" in marks or len(marks) > 1:
+            cls["ambiguous"] += 1
+        elif marks == {"RU"}:
+            cls["ru"] += 1
+            ru_recs.append(r)
+        else:
+            cls["foreign"] += 1
+
+    canonical = _wl_canonical(ru_recs)
+    print(f"[whitelist] vless-записей: {len(recs)} | RU-вход: {cls['ru']} | "
+          f"зарубежные: {cls['foreign']} | не-RIPE: {cls['non-ripe']} | "
+          f"не разрешились: {cls['unresolved']} | неоднозначные: {cls['ambiguous']} | "
+          f"после канонического дедупа: {len(canonical)}", flush=True)
+
+    # TCP-живость входа
+    alive_map = {}
+    tcp_dropped = 0
+    if WHITELIST_TCP_CHECK:
+        pairs = sorted({(r["host"], r["port"]) for r in canonical})
+        with ThreadPoolExecutor(WHITELIST_TCP_WORKERS) as ex:
+            verdicts = list(ex.map(_wl_tcp_alive, pairs))
+        alive_map = dict(zip(pairs, verdicts))
+        tcp_dropped = sum(1 for r in canonical if not alive_map.get((r["host"], r["port"])))
+        print(f"[whitelist] TCP-живость: {len(pairs) - sum(1 for p in pairs if not alive_map[p])}"
+              f" из {len(pairs)} уникальных входов отвечают "
+              f"(отсеяно записей: {tcp_dropped})", flush=True)
+
+    # RDAP-верификация страны суб-назначения (fail-open: сбой = не уточнено)
+    rdap_verdict = {}
+    rdap_dropped = rdap_unknown = 0
+    if WHITELIST_RDAP_CHECK:
+        uniq_ips = sorted({a for r in canonical
+                           if not WHITELIST_TCP_CHECK or alive_map.get((r["host"], r["port"]))
+                           for a in addrs_of(r)})
+        with ThreadPoolExecutor(WHITELIST_RDAP_WORKERS) as ex:
+            verdicts = list(ex.map(_wl_rdap_country, uniq_ips))
+        rdap_verdict = dict(zip(uniq_ips, verdicts))
+        bad = sorted(ip for ip, c in rdap_verdict.items() if c and c != "RU")
+        rdap_unknown = sum(1 for c in rdap_verdict.values() if not c)
+        rdap_dropped = sum(1 for r in canonical
+                           if any(rdap_verdict.get(a) and rdap_verdict[a] != "RU"
+                                  for a in addrs_of(r)))
+        if bad:
+            print(f"[whitelist] RDAP: страна не RU у {len(bad)} IP "
+                  f"({', '.join(bad)}) — записи отсеяны", flush=True)
+        if rdap_unknown:
+            print(f"[whitelist] RDAP: не удалось уточнить {rdap_unknown} IP — "
+                  f"оставлены по делегации RIPE", flush=True)
+
+    seeds = load_whitelist_seeds(WHITELIST_SEEDS_FILE)
+    seed_keys = {(s["uuid"], s["host"], s["port"]) for s in seeds if s["uuid"]}
+    final = [s["line"] for s in seeds]
+    auto_kept = 0
+    for r in canonical:
+        if WHITELIST_TCP_CHECK and not alive_map.get((r["host"], r["port"])):
+            continue
+        if WHITELIST_RDAP_CHECK and any(rdap_verdict.get(a) and rdap_verdict[a] != "RU"
+                                        for a in addrs_of(r)):
+            continue
+        if (r["uuid"], r["host"], r["port"]) in seed_keys:
+            continue   # бэкенд уже представлен подтверждённым seed-ом
+        final.append(_wl_xray_tagged(r["line"], r["alpn"]))
+        auto_kept += 1
+
+    print(f"[whitelist] Итог: {len(final)} записей "
+          f"(авто-отбор: {auto_kept}, seed-ы: {len(seeds)})", flush=True)
+
+    save_subscription(final, WHITELIST_PREFIX, allow_shrink=allow_shrink,
+                      shrink_ratio=SHRINK_RATIO_WHITELIST)
+
+    return {
+        "label": "WHITELIST",
+        "prefix": WHITELIST_PREFIX,
+        "vless": len(recs),
+        "classified": dict(cls),
+        "canonical": len(canonical),
+        "tcp_dropped": tcp_dropped,
+        "rdap_dropped": rdap_dropped,
+        "rdap_unknown": rdap_unknown,
+        "seeds": len(seeds),
+        "final": len(final),
+    }
+
+
+def format_whitelist_section(st):
+    """Markdown-блок режима whitelist для $GITHUB_STEP_SUMMARY."""
+    c = st["classified"]
+    lines = [
+        "### Подписка whitelist (режим «белых списков»)",
+        "",
+        f"- vless-записей в пулах: **{st['vless']}**",
+        f"- RU-вход: **{c.get('ru', 0)}**, зарубежные: {c.get('foreign', 0)}, "
+        f"не-RIPE: {c.get('non-ripe', 0)}, не разрешились DNS: {c.get('unresolved', 0)}, "
+        f"неоднозначные: {c.get('ambiguous', 0)}",
+        f"- после канонического дедупа: **{st['canonical']}** "
+        f"(TCP-мёртвые: {st['tcp_dropped']}, RDAP не-RU: {st['rdap_dropped']})",
+        f"- seed-ы (ручное подтверждение): **{st['seeds']}**",
+        f"- итого в подписке: **{st['final']}** — `subscription/whitelist.txt`",
+        "",
+        "Критерий — входной адрес зарегистрирован в РФ (ночной тест 01.12.2026).",
+        "Список — кандидаты, не гарантия: финальная проверка — на устройстве.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def _unique_counts(sources):
     """Сколько СЕРВЕРОВ каждого источника не встречается ни в одном другом
     источнике того же режима (уникальный вклад, восьмая ревизия).
@@ -1088,10 +1532,8 @@ def run_group(urls, label, prefix, dedup=True, allow_shrink=False, also_xhttp=Fa
     """Собирает группу: загрузка с разбором на месте, дедуп, сохранение.
 
     Дедуп-победитель — первый источник в порядке subscription-sources.txt
-    (детерминировано, независимо от скорости потоков). Счётчики дублей
-    (правка 9.2-1 — порядконезависимые): intra — повторы ключей внутри
-    ОДНОГО источника по его локальному множеству ключей; cross — строки,
-    чей ключ впервые встретился здесь, но уже занят более ранним источником.
+    (детерминировано, независимо от скорости потоков). Счётчики дублей:
+    внутри одного источника и перекрытые другим, более ранним источником.
     Возвращает статистику для сводки по источникам или False, если режим
     пропущен (нет источников).
     """
@@ -1109,22 +1551,20 @@ def run_group(urls, label, prefix, dedup=True, allow_shrink=False, also_xhttp=Fa
 
     kept = []                       # [(line, idx источника)]
     seen = {}                       # ключ дедупа -> idx источника-победителя
-    intra = [0] * len(sources)      # повторы ключей внутри ОДНОГО источника (9.2-1)
-    cross = [0] * len(sources)      # ключ занят более ранним источником при
-                                    # ПЕРВОМ появлении здесь (9.2-1)
+    intra = [0] * len(sources)      # дубли внутри одного источника
+    cross = [0] * len(sources)      # дубли, перекрытые более ранним источником
     raw_classes = {"reality": 0, "other": 0}  # счётчик tcp/raw (ТСПУ-классы)
 
     for idx, src in enumerate(sources):
-        local_seen = set()          # 9.2-1: ключи, уже встреченные в ЭТОМ источнике
         for line, parsed in src["records"]:
             if dedup:
                 key = _dedup_key(parsed, line)
-                if key in local_seen:
-                    intra[idx] += 1    # повтор внутри источника — безотносительно
-                    continue            # того, где ключ встретился впервые
-                local_seen.add(key)
-                if key in seen:
-                    cross[idx] += 1    # первое появление ключа, занятого ранее
+                first = seen.get(key)
+                if first is not None:
+                    if first == idx:
+                        intra[idx] += 1
+                    else:
+                        cross[idx] += 1
                     continue
                 seen[key] = idx
             kept.append((line, idx))
@@ -1556,10 +1996,7 @@ def stale_days_by_key(keys, path=None, now=None):
     целиком: возврат прежнего хеша после сбоя — не смена содержимого,
     счётчик обязан тикать дальше (правка 9.1, T-04; семантика выровнена
     с недельным отчётом — source_stats, ветка last_change). Ключей без
-    записей в журнале быть не должно, но на всякий случай — 0. Сутки —
-    дробные, с одним знаком (правка 9.2-5), как days_since_change в отчёте;
-    отбор в форматтер — по-прежнему целым порогом, для целого порога
-    дробность отбор не меняет (floor(d) >= N равносильно d >= N).
+    записей в журнале быть не должно, но на всякий случай — 0.
     """
     path = STATS_LOG if path is None else path
     now = now or _utc_now()
@@ -1580,12 +2017,9 @@ def stale_days_by_key(keys, path=None, now=None):
                 last_seen = r[4]
                 anchor = r[0]
         try:
-            # 9.2-5: дробные сутки — как в недельном отчёте; сравнение с целым
-            # порогом эквивалентно прежнему floor(.days) >= порог.
-            result[key] = max(0.0, round(
-                (now - _journal_parse_ts(anchor)).total_seconds() / 86400, 1))
+            result[key] = max(0, (now - _journal_parse_ts(anchor)).days)
         except ValueError:
-            result[key] = 0.0
+            result[key] = 0
     return result
 
 
@@ -1595,9 +2029,6 @@ def format_stale_section(days_by_key, threshold=None):
     Информационный: job от него не краснеет, чтобы стабильные источники не
     засыпали письмами. Показывается всегда, когда журнал включён и есть
     источники, — предсказуемость важнее экономии трёх строк сводки.
-    Сутки в таблице — дробные (правка 9.2-5), формат совпадает с колонкой
-    «Сут. без изм.» недельного отчёта; порог отбора остаётся целым
-    (STATS_STALE_DAYS) и при дробных значениях отбирает те же источники.
     """
     threshold = STATS_STALE_DAYS if threshold is None else threshold
     stale = sorted(
@@ -1607,10 +2038,10 @@ def format_stale_section(days_by_key, threshold=None):
     if stale:
         out += ["| Группа | Источник | Суток без изменений |", "|---|---|---:|"]
         for g, n, d in stale:
-            out.append(f"| {_cell(g)} | {_cell(n)} | {round(d, 1)} |")
+            out.append(f"| {_cell(g)} | {_cell(n)} | {d} |")
     else:
         out.append(f"Нет: хеши всех источников журнала менялись в последние {threshold} суток (или журнал моложе порога).")
-    out += ["", f"Порог — переменная STATS_STALE_DAYS (сейчас {threshold}); сутки — дробные, как в недельном отчёте (9.2-5); раздел информационный, на статус запуска не влияет."]
+    out += ["", f"Порог — переменная STATS_STALE_DAYS (сейчас {threshold}); раздел информационный, на статус запуска не влияет."]
     return "\n".join(out)
 
 
@@ -1768,9 +2199,10 @@ def build_parser():
     parser = argparse.ArgumentParser(description="VPN Subscription Aggregator")
     parser.add_argument(
         "--mode",
-        choices=["trusted", "cepreu54", "checked", "all"],
+        choices=["trusted", "cepreu54", "checked", "whitelist", "all"],
         default="all",
-        help="Режим сборки: trusted (Igareck), cepreu54 (Cepreu54), checked (прямой сбор), all (все)",
+        help="Режим сборки: trusted (Igareck), cepreu54 (Cepreu54), checked (прямой сбор), "
+             "whitelist (подписка под «белые списки» из собранных пулов), all (все)",
     )
     parser.add_argument(
         "--allow-shrink",
@@ -1819,7 +2251,7 @@ def main():
         try:
             stats = run_group(cepreu54_urls, "CEPREU54", "cepreu54", dedup=True,
                               allow_shrink=args.allow_shrink, also_xhttp=True,
-                              shrink_ratio=SHRINK_RATIO_CEPREU, journal_keys=journal_keys)
+                              journal_keys=journal_keys)
             if stats:
                 group_stats.append(stats)
         except AggregationError as e:
@@ -1836,18 +2268,36 @@ def main():
             print(f"ERROR {e}", flush=True)
             failures.append("checked")
 
-    if group_stats:
-        mirrors = format_mirror_section(
-            mirror_report(trusted_urls + cepreu54_urls + check_urls))
-        summary = format_summary(group_stats)
-        twins_md = format_twins_section(twins_by_hash(group_stats))
-        if twins_md:
-            summary += "\n" + twins_md
-        if STATS_LOG and journal_keys:
-            summary += "\n" + format_stale_section(stale_days_by_key(journal_keys))
-            if gap_note:
-                summary += "\n" + gap_note
-        write_summary(summary + (("\n" + mirrors) if mirrors else ""))
+    # 9.4: подписка под «белые списки» — из уже собранных пулов igareck/cepreu54.
+    # Отдельный блок сводки: статистика фильтра не совместима с форматом run_group.
+    wl_section = ""
+    if args.mode in ("whitelist", "all"):
+        try:
+            wl_stats = run_whitelist(allow_shrink=args.allow_shrink)
+            if wl_stats:
+                wl_section = format_whitelist_section(wl_stats)
+        except AggregationError as e:
+            print(f"ERROR {e}", flush=True)
+            failures.append("whitelist")
+
+    if group_stats or wl_section:
+        if group_stats:
+            mirrors = format_mirror_section(
+                mirror_report(trusted_urls + cepreu54_urls + check_urls))
+            summary = format_summary(group_stats)
+            twins_md = format_twins_section(twins_by_hash(group_stats))
+            if twins_md:
+                summary += "\n" + twins_md
+            if STATS_LOG and journal_keys:
+                summary += "\n" + format_stale_section(stale_days_by_key(journal_keys))
+                if gap_note:
+                    summary += "\n" + gap_note
+            if wl_section:
+                summary += "\n" + wl_section
+            write_summary(summary + (("\n" + mirrors) if mirrors else ""))
+        else:
+            # только режим whitelist: сводка из его блока, без секций групп
+            write_summary(wl_section)
 
     if failures:
         raise SystemExit(1)
