@@ -63,6 +63,9 @@ jobs:
         # Заголовок — 14 колонок (девятая ревизия: +src_ts, rejected, dup_inside);
         # скрипт сам мигрирует старый файл (7 или 11 колонок) при первой же записи,
         # существующие строки править не нужно.
+        # Правка 9.3-2: шаг выполняется и при красном прогоне сборки — пути для
+        # file_pattern коммита должны существовать при любом исходе.
+        if: success() || failure()
         run: |
           mkdir -p mirrors
           [ -f mirrors/status.json ] || echo '{}' > mirrors/status.json
@@ -70,6 +73,13 @@ jobs:
           [ -f stats/sources_log.csv ] || echo 'utc,group,source,lines,hash,in_file,status,http,ms,bytes,uniq,src_ts,rejected,dup_inside' > stats/sources_log.csv
 
       - name: Commit updated subscriptions
+        # Правка 9.3-2: коммит выполняется и при отказе сборки (exit 1) — красный
+        # прогон больше не теряет валидные обновления: коммитятся записанные
+        # группы (igareck/checked), строки журнала и mirrors/status.json, файл
+        # отказавшей группы остаётся прежним (гвард не записал), job остаётся
+        # красным — уведомление приходит. cancelled() не входит: ручная отмена
+        # ничего не коммитит.
+        if: success() || failure()
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "chore: auto-update subscriptions"
