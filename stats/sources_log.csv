@@ -885,3 +885,13 @@ utc,group,source,lines,hash,in_file,status,http,ms,bytes,uniq,src_ts,rejected,du
 2026-12-21T21:09:37Z,cepreu54,vless-clean/clean,25,af69c1c9,10,ok,200,153,7871,8,,0,15
 2026-12-21T21:09:37Z,cepreu54,vless-clean-2/clean,312,4d2f3595,266,ok,200,258,103741,265,,0,45
 2026-12-21T21:09:37Z,cepreu54,vless-clean-3/clean,25,a150b8a1,2,ok,200,268,8399,2,,0,21
+2026-12-22T02:44:28Z,igareck,Vless-Reality-White-Lists-Rus-Mobile,92,f532f5f2,21,ok,200,118,28969,0,2026-12-22T02:18:00Z,0,71
+2026-12-22T02:44:28Z,igareck,WHITE-CIDR-RU-checked,0,,0,0,200,142,305,0,2026-12-22T02:18:00Z,0,0
+2026-12-22T02:44:28Z,igareck,WHITE-CIDR-RU-all,98,34bc5823,2,ok,200,167,30772,2,2026-12-22T02:18:00Z,0,75
+2026-12-22T02:44:28Z,igareck,vless_universal,68,a736bcb3,21,ok,200,472,22836,0,,0,46
+2026-12-22T02:44:28Z,igareck,vless_lite,68,a736bcb3,0,ok,200,531,24102,0,,4,46
+2026-12-22T02:44:28Z,igareck,skysph-dev/v2ray,7,21dd0b25,6,ok,200,126,1716,6,,0,0
+2026-12-22T02:44:28Z,igareck,st0rer/v2ray,41,cbc6f2f8,40,ok,200,114,12460,40,,0,0
+2026-12-22T02:44:28Z,cepreu54,vless-clean/clean,33,a1713262,11,ok,200,129,10013,7,,0,22
+2026-12-22T02:44:28Z,cepreu54,vless-clean-2/clean,1181,c58d3118,797,ok,200,235,403562,795,,4,380
+2026-12-22T02:44:28Z,cepreu54,vless-clean-3/clean,64,71cd144c,10,ok,200,273,21673,10,,0,52
